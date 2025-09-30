@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Jogo Top-down 2D</title>
+    <style>
+      body {
+        margin: 0;
+        background: #111;
+        overflow: hidden;
+        color: white;
+        font-family: Arial, sans-serif;
+      }
+      canvas {
+        display: block;
+        margin: 0 auto;
+        background: #111;
+        border: 2px solid #222;
+      }
+      #hud {
+        position: fixed;
+        top: 5px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-size: 18px;
+        font-weight: bold;
+        color: #0f0;
+        user-select: none;
+        z-index: 100;
+      }
+      #message {
+        position: fixed;
+        top: 40%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        font-size: 48px;
+        font-weight: bold;
+        color: orange;
+        display: none;
+        pointer-events: none;
+        text-shadow: 0 0 10px orange;
+        z-index: 101;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="hud">Vida: 100 | Pontos: 0</div>
+    <div id="message">BOSS CHEGANDO!</div>
+    <canvas id="game" width="800" height="600"></canvas>
+
+    <script>
+      const canvas = document.getElementById("game");
+      const ctx = canvas.getContext("2d");
+      const hud = document.getElementById("hud");
+      const message = document.getElementById("message");
+
+      const mapWidth = 1600;
+      const mapHeight = 1200;
+
+      const player = {
+        x: mapWidth / 2,
+        y: mapHeight / 2,
+        width: 30,
+        height: 30,
+        speed: 4,
+        vida: 100,
+        angle: 0,
+      };
+
+      let pontos = 0;
+      let maxInimigos = 10;
+      let inimigoSpeedNormal = 1.2;
+      let inimigoSpeedForte = 0.8;
+
+      let inimigos = [];
+      let tiros = [];
+
+      const camera = {
+        x: 0,
+        y: 0,
+        width: canvas.width,
+        height: canvas.height,
+      };
+
+      let keys = {};
+      let mouseX = 0;
+      let mouseY = 0;
+      let shooting = false;
+      const fireRate = 150;
+      let lastShotTime = 0;
+
+      // Eventos
+      window.addEventListener(
+        "keydown",
+        (e) => (keys[e.key.toLowerCase()] = true)
+      );
+      window.addEventListener(
+        "keyup",
+        (e) => (keys[e.key.toLowerCase()] = false)
+      );
+
+      canvas.addEventListener("mousemove", (e) => {
+        const rect = canvas.getBoundingClientRect();
+        mouseX = e.clientX - rect.left;
+        mouseY = e.clientY - rect.top;
+      });
+
+      canvas.addEventListener("mousedown", () => (shooting = true));
+      canvas.addEventListener("mouseup", () => (shooting = false));
+      canvas.addEventListener("mouseleave", () => (shooting = false));
+
+      // Criar inimigo
+      // Tipo: 1 normal (vermelho), 2 forte (laranja), 3 boss (roxo)
+      function criarInimigo(tipo = 1) {
+        let inimigo = {
+          x: Math.random() * (mapWidth - 40) + 20,
+          y: Math.random() * (mapHeight - 40) + 20,
+          width: 25,
+          height: 25,
+          vida: tipo === 1 ? 1 : tipo === 2 ? 3 : 20,
+          dano: tipo === 1 ? 10 : tipo === 2 ? 20 : 50,
+          tipo,
+        };
+
+        if (tipo === 3) {
+          inimigo.width = 60;
+          inimigo.height = 60;
+        }
+
+        inimigos.push(inimigo);
+      }
+
+      // Spawn boss
+      function spawnBoss() {
+        message.style.display = "block";
+        setTimeout(() => (message.style.display = "none"), 3000);
+        criarInimigo(3);
+      }
+
+      // Função colisão AABB
+      function colisao(rect1, rect2) {
+        return (
+          rect1.x < rect2.x + rect2.width &&
+          rect1.x + rect1.width > rect2.x &&
+          rect1.y < rect2.y + rect2.height &&
+          rect1.y + rect1.height > rect2.y
+        );
+      }
+
+      function moverPlayer() {
+        if (keys["w"] || keys["arrowup"]) player.y -= player.speed;
+        if (keys["s"] || keys["arrowdown"]) player.y += player.speed;
+        if (keys["a"] || keys["arrowleft"]) player.x -= player.speed;
+        if (keys["d"] || keys["arrowright"]) player.x += player.speed;
+
+        // Limites do mapa
+        player.x = Math.max(0, Math.min(mapWidth - player.width, player.x));
+        player.y = Math.max(0, Math.min(mapHeight - player.height, player.y));
+      }
+
+      function moverInimigos() {
+        inimigos.forEach((inimigo) => {
+          const dx = player.x - inimigo.x;
+          const dy = player.y - inimigo.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+
+          let speed =
+            inimigo.tipo === 1
+              ? inimigoSpeedNormal
+              : inimigo.tipo === 2
+              ? inimigoSpeedForte
+              : 0.5;
+
+          if (dist > 0) {
+            inimigo.x += (dx / dist) * speed;
+            inimigo.y += (dy / dist) * speed;
+          }
+        });
+      }
+
+      function moverTiros() {
+        for (let i = tiros.length - 1; i >= 0; i--) {
+          let tiro = tiros[i];
+          tiro.x += tiro.vx;
+          tiro.y += tiro.vy;
+
+          // Remover tiro fora do mapa
+          if (
+            tiro.x < 0 ||
+            tiro.x > mapWidth ||
+            tiro.y < 0 ||
+            tiro.y > mapHeight
+          ) {
+            tiros.splice(i, 1);
+          }
+        }
+      }
+
+      function atualizarColisoes() {
+  let tirosParaRemover = new Set();
+  let inimigosParaRemover = new Set();
+
+  function rectFromCenter(obj) {
+    return {
+      x: obj.x - obj.width / 2,
+      y: obj.y - obj.height / 2,
+      width: obj.width,
+      height: obj.height
+    };
+  }
+
+  // Colisão tiro vs inimigo
+  for (let t = tiros.length - 1; t >= 0; t--) {
+    const tiro = tiros[t];
+    const rTiro = rectFromCenter(tiro);
+    let tiroRemovido = false;
+
+    for (let i = inimigos.length -1; i >= 0; i--) {
+      if (tiroRemovido || inimigosParaRemover.has(i)) continue;
+
+      const inimigo = inimigos[i];
+      const rInimigo = rectFromCenter(inimigo);
+
+      if (colisao(rTiro, rInimigo)) {
+        inimigo.vida--;
+        tirosParaRemover.add(t);
+        tiroRemovido = true;
+
+        if (inimigo.vida <= 0) {
+          inimigosParaRemover.add(i);
+          pontos++;
+
+          if (pontos % 10 === 0) spawnBoss();
+          else if (pontos % 3 === 0) {
+            maxInimigos++;
+            inimigoSpeedNormal += 0.05;
+            inimigoSpeedForte += 0.03;
+          }
+        }
+      }
+    }
+  }
+
+  // Colisão inimigo vs player
+  const rPlayer = rectFromCenter(player);
+  for (let i = inimigos.length - 1; i >= 0; i--) {
+    if (inimigosParaRemover.has(i)) continue; // já marcado para remoção
+    const inimigo = inimigos[i];
+    const rInimigo = rectFromCenter(inimigo);
+
+    if (colisao(rPlayer, rInimigo)) {
+      inimigosParaRemover.add(i);
+      player.vida -= inimigo.dano;
+
+      if (player.vida <= 0) {
+        alert('Você morreu!\nSua pontuação final foi: ' + pontos);
+        resetGame();
+        break;
+      }
+    }
+  }
+
+  // Remove tiros e inimigos após loop
+  tiros = tiros.filter((_, idx) => !tirosParaRemover.has(idx));
+  inimigos = inimigos.filter((_, idx) => !inimigosParaRemover.has(idx));
+}
+
+
+      function atirar() {
+        const now = performance.now();
+        if (shooting && now - lastShotTime > fireRate) {
+          lastShotTime = now;
+          const ang = player.angle;
+          const speed = 10;
+          const tiroX = player.x + player.width / 2 + Math.cos(ang) * 25;
+          const tiroY = player.y + player.height / 2 + Math.sin(ang) * 25;
+          tiros.push({
+            x: tiroX,
+            y: tiroY,
+            vx: Math.cos(ang) * speed,
+            vy: Math.sin(ang) * speed,
+            size: 8,
+          });
+        }
+      }
+
+      function atualizarCamera() {
+        camera.x = player.x + player.width / 2 - camera.width / 2;
+        camera.y = player.y + player.height / 2 - camera.height / 2;
+
+        camera.x = Math.max(0, Math.min(mapWidth - camera.width, camera.x));
+        camera.y = Math.max(0, Math.min(mapHeight - camera.height, camera.y));
+      }
+
+      function desenharFundo() {
+        const gridSize = 50;
+        ctx.fillStyle = "#111";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.strokeStyle = "#222";
+        ctx.lineWidth = 1;
+
+        for (let x = -camera.x % gridSize; x < canvas.width; x += gridSize) {
+          ctx.beginPath();
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, canvas.height);
+          ctx.stroke();
+        }
+
+        for (let y = -camera.y % gridSize; y < canvas.height; y += gridSize) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(canvas.width, y);
+          ctx.stroke();
+        }
+      }
+
+      function desenharPlayer() {
+        const cx = player.x + player.width / 2;
+        const cy = player.y + player.height / 2;
+        player.angle = Math.atan2(
+          mouseY + camera.y - cy,
+          mouseX + camera.x - cx
+        );
+
+        ctx.save();
+        ctx.translate(cx - camera.x, cy - camera.y);
+        ctx.rotate(player.angle);
+
+        // Corpo
+        ctx.fillStyle = "lime";
+        ctx.fillRect(
+          -player.width / 2,
+          -player.height / 2,
+          player.width,
+          player.height
+        );
+
+        // Arma
+        ctx.fillStyle = "gray";
+        ctx.fillRect(player.width / 2, -5, 25, 10);
+
+        ctx.restore();
+      }
+
+      function desenharInimigos() {
+        inimigos.forEach((inimigo) => {
+          if (inimigo.tipo === 1) {
+            ctx.fillStyle = "red";
+          } else if (inimigo.tipo === 2) {
+            ctx.fillStyle = "orange";
+          } else if (inimigo.tipo === 3) {
+            ctx.fillStyle = "purple";
+          }
+          ctx.fillRect(
+            inimigo.x - camera.x,
+            inimigo.y - camera.y,
+            inimigo.width,
+            inimigo.height
+          );
+        });
+      }
+
+      function desenharTiros() {
+        tiros.forEach((tiro) => {
+          ctx.fillStyle = "limegreen";
+          ctx.beginPath();
+          ctx.arc(
+            tiro.x - camera.x,
+            tiro.y - camera.y,
+            tiro.size / 2,
+            0,
+            Math.PI * 2
+          );
+          ctx.fill();
+        });
+      }
+
+      function atualizarHUD() {
+        hud.textContent = `Vida: ${player.vida} | Pontos: ${pontos}`;
+      }
+
+      function resetGame() {
+        player.vida = 100;
+        pontos = 0;
+        inimigoSpeedNormal = 1.2;
+        inimigoSpeedForte = 0.8;
+        maxInimigos = 10;
+        inimigos = [];
+        tiros = [];
+        player.x = mapWidth / 2;
+        player.y = mapHeight / 2;
+
+        for (let i = 0; i < maxInimigos; i++) {
+          criarInimigo(Math.random() < 0.3 ? 2 : 1);
+        }
+      }
+
+      function gameLoop() {
+        atualizarCamera();
+        moverPlayer();
+        moverInimigos();
+        moverTiros();
+        atualizarColisoes();
+        atirar();
+
+        // Spawn inimigos até o máximo (excluindo boss)
+        const normaisEFortes = inimigos.filter((i) => i.tipo !== 3).length;
+        while (normaisEFortes < maxInimigos) {
+          criarInimigo(Math.random() < 0.3 ? 2 : 1);
+        }
+
+        desenharFundo();
+        desenharInimigos();
+        desenharTiros();
+        desenharPlayer();
+        atualizarHUD();
+
+        requestAnimationFrame(gameLoop);
+      }
+
+      resetGame();
+      gameLoop();
+    </script>
+  </body>
+</html>
